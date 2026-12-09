@@ -32,6 +32,13 @@ func (comp *Compiler) buildQueryCatalog(c *catalog.Catalog, node ast.Node, embed
 	if with != nil {
 		for _, item := range with.Ctes.Items {
 			if cte, ok := item.(*ast.CommonTableExpr); ok {
+				cteName := *cte.Ctename
+				rel := &ast.TableName{Name: cteName}
+				cteTable := &Table{Rel: rel}
+				// Register the CTE before analyzing its query so recursive
+				// UNION branches can resolve the self-reference. Its columns
+				// are filled in once output inference completes.
+				qc.ctes[cteName] = cteTable
 				cols, err := comp.outputColumns(qc, cte.Ctequery)
 				if err != nil {
 					return nil, err
@@ -46,17 +53,13 @@ func (comp *Compiler) buildQueryCatalog(c *catalog.Catalog, node ast.Node, embed
 						}
 					}
 				}
-				rel := &ast.TableName{Name: *cte.Ctename}
 				for i := range cols {
 					cols[i].Table = rel
 					if len(names) > i {
 						cols[i].Name = names[i]
 					}
 				}
-				qc.ctes[*cte.Ctename] = &Table{
-					Rel:     rel,
-					Columns: cols,
-				}
+				cteTable.Columns = cols
 			}
 		}
 	}

@@ -48,6 +48,31 @@ func hasStarRef(cf *ast.ColumnRef) bool {
 	return false
 }
 
+// outputUnionColumns reports the first branch's output shape and combines
+// nullability across every UNION branch. A column is nullable when any branch
+// can produce NULL for that position, including outer-join columns in a later
+// branch. Names and types remain those of the first branch, matching SQL's
+// naming rules for set operations.
+func (c *Compiler) outputUnionColumns(qc *QueryCatalog, stmt *ast.SelectStmt) ([]*Column, error) {
+	left, err := c.outputColumns(qc, stmt.Larg)
+	if err != nil {
+		return nil, err
+	}
+	right, err := c.outputColumns(qc, stmt.Rarg)
+	if err != nil {
+		return nil, err
+	}
+	for i, column := range left {
+		if i >= len(right) {
+			break
+		}
+		if !right[i].NotNull {
+			column.NotNull = false
+		}
+	}
+	return left, nil
+}
+
 // Compute the output columns for a statement.
 //
 // Return an error if column references are ambiguous
@@ -120,6 +145,9 @@ func (c *Compiler) outputColumns(qc *QueryCatalog, node ast.Node) ([]*Column, er
 		// For UNION queries, targets is empty and we need to look for the
 		// columns in Largs.
 		if isUnion {
+			if n.Op == ast.Union && n.Rarg != nil {
+				return c.outputUnionColumns(qc, n)
+			}
 			return c.outputColumns(qc, n.Larg)
 		}
 	case *ast.UpdateStmt:
@@ -436,6 +464,14 @@ func isTableRequired(n ast.Node, col *Column, prior int) int {
 		if aliasMatch && tableMatch {
 			return prior
 		}
+	case *ast.RangeSubselect:
+		if n.Alias != nil && n.Alias.Aliasname != nil {
+			aliasName := *n.Alias.Aliasname
+			if col.TableAlias == aliasName {
+				return prior
+			}
+			return tableNotFound
+		}
 	case *ast.JoinExpr:
 		helper := func(l, r int) int {
 			if res := isTableRequired(n.Larg, col, l); res != tableNotFound {
@@ -695,7 +731,7 @@ func outputColumnRefs(res *ast.ResTarget, tables []*Table, node *ast.ColumnRef) 
 					Name:         cname,
 					Type:         c.Type,
 					Table:        c.Table,
-					TableAlias:   alias,
+					TableAlias:   t.Rel.Name,
 					DataType:     c.DataType,
 					NotNull:      c.NotNull,
 					Unsigned:     c.Unsigned,
